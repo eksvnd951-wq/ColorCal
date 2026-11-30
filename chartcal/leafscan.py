@@ -4,12 +4,16 @@
   1. 색·크기 기준: 사진에 차트가 있으면 차트로 색을 보정하고(사진 한 장 모델, LOOCV로 자동 선택) px/cm도 차트에서 잰다.
      잎 사진은 차트가 작게 찍히므로 원본 크기에서 찾고(CHART_SEARCH), 색칸 창 네 변을 반치폭 경계로 다시 잡는다
      (흐림만큼 창이 커 보여 px/cm가 몇 % 커지는 것을 막음. 아이폰 사진 2장에서 자 눈금과 0.7 % 차이).
+     축소 그림에서 찾은 작은 창은 차트 둘레만 원본 크기로 다시 찾고(_zoom), 종잇조각이 많은 매트·보라 LED 조명에서도
+     찾도록 후보와 판정을 넓혔다 (detect.py: 색 퍼짐 순 후보, DE_TINTED·ORIENT_MARGIN·TINT_SAT).
      차트가 없으면 색은 카메라 그대로(calibrated = 0, 차트 사진과 색을 비교하지 말 것), 크기는 사용자가 넣은 px/cm
      (원본 사진 기준. 자를 같이 찍어 이미지 뷰어로 재면 된다). 둘 다 없으면 잎 수·모양 비율·색만 낸다.
   2. 바닥: 사진에서 가장 흔한 색에서 시작해 바닥 L*a*b*를 위치마다 2차 곡면으로 맞춘다(조명이 한쪽으로 기울어도 따라감).
      바닥색으로 이어진 가장 넓은 판(매트·종이)의 볼록 껍질 안만 본다 → 판 밖의 콘크리트·통·상자·신발은 안 본다.
+     사진 테두리에 닿은 덩어리(잘린 잎, 줄기로 테두리 밖까지 이어진 옆 포기)의 잎은 뺀다 (drop_edge).
   3. 잎 = 바닥 색과 다르고(ΔE가 임계값 초과, 기본 Otsu 자동) 잎 색(LEAF_HUES: 색상각 범위 + 최소 채도)인 픽셀.
-     뿌리(갈색)·주황 종이·파란 가위·흰 라벨·은박·투명 테이프는 색에서 빠진다. 잎 위 반사(하얗게 날아간 곳)와
+     뿌리(갈색)·주황 종이·파란 가위·흰 라벨·은박·투명 테이프는 색에서 빠진다 (색 조명 보정 뒤 연두빛이 도는 흰 라벨은
+     옅고 매끈해서 뺌: PAPER_C·PAPER_TEX). 잎 위 반사(하얗게 날아간 곳)와
      잎 안 잎맥·구멍(바닥색이 아닌 것)은 잎에 붙여 면적에 넣고, 반사는 색 평균에서 뺀다.
   4. 줄기 떼기·겹친 잎 나누기 — 세 단계:
      a. STEM_CM보다 가는 부분(줄기·잎자루)을 열림 연산으로 끊어 소엽을 하나씩 나누고, 끊으며 깎인 잎 가장자리는 되살린다.
@@ -38,7 +42,7 @@ from PIL import Image, ImageDraw, ImageFont
 from . import branches, raw
 from .color import linear_to_srgb, srgb_to_lab_d50
 from .correct import PER_FRAME, choose_model, evaluate, valid_mask
-from .detect import _sides, detect, refine_window, sample_fixed, to_uint8
+from .detect import DE_TINTED, _sides, detect, refine_window, sample_fixed, to_uint8
 from .leaf import draw_leaves, leaf_color, measure_frame
 from .pipeline import MIN_PATCHES, correct_raw, list_images, load_rgb
 from .plant import JPEG_WHITE, chart_region, glare_on_leaf
@@ -48,6 +52,7 @@ from .report import open_writable
 WORK_SIDE = 2400          # 분할·측정 그림의 긴 변 (px). 0이면 원본 크기
 REFINE_BELOW_PX = 150     # 색칸 창 긴 변이 이보다 작으면(칸 < 25 px) 흐림만큼 커 보이므로 창 경계를 다시 잡음
 CHART_SEARCH = (1600, 3200)   # 차트 후보를 찾을 축소 크기 (작은 것부터; 잎 사진은 차트가 작아 1600에서 놓치기도 함)
+ZOOM_REACH = 2.5          # 작은 창을 찾으면 중심에서 창 긴 변의 이 배수까지 원본 크기로 잘라 다시 찾음 (패드 밖 바닥까지 들어오게)
 BG_SIDE = 600             # 바닥 색 곡면 맞춤용 축소 그림의 긴 변
 BG_TOLS = (15.0, 10.0, 8.0)   # 바닥 픽셀로 볼 색 차이 (곡면을 다시 맞출 때마다 좁힘)
 BG_BIN = (6.0, 4.0, 4.0)  # 바닥 시작 색(가장 흔한 색)을 셀 L*a*b* 칸 크기
@@ -72,6 +77,8 @@ CUT_EDGE_W = 4.0          # 자르는 길: 밝기 경계가 없는 곳 한 걸�
 CUT_DEPTH = 4             # 한 덩어리를 되풀이해 자르는 최대 횟수
 ON_FLOOR = 0.5            # 둘레(0.3 cm 띠)의 이 비율 이상이 바닥 판이어야 잎 (판 가장자리의 통·상자 조각은 뺌)
 ELONG_MAX = 6.0           # 길이 ÷ 평균 폭이 이보다 크면 줄기 토막으로 보고 뺌 (콩 소엽 ≈ 2, 아이스플랜트 잎 ≤ 4)
+PAPER_C = 22.0            # 채도 C*가 이보다 낮고 (보라 LED 사진의 흰 라벨 11–21, 콩 잎 ≥ 23)
+PAPER_TEX = 0.03          # 표면 무늬(texture)도 이보다 약하면 종이·라벨로 보고 뺌 (라벨 ≤ 0.021, 잎맥 있는 잎 0.023–0.27)
 SOLID_WARN = 0.8          # solidity가 이보다 작으면 잎 여러 장이 붙었을 수 있음
 CONTACT_WARN = 0.25       # 윤곽 중 다른 잎과 맞닿은 비율이 이보다 크면 경계가 불확실
 MIN_CHROMA = 8.0          # 덩어리 채도 C* 중앙값이 이보다 낮으면 잎이 아님 (자·라벨·펜·그림자; '색 무관'일 때 주로 씀)
@@ -122,7 +129,7 @@ COLUMN_HELP = {
     "dE00_LOOCV": ("ΔE00 (LOOCV)", "보정 후 차트 칸 평균 색 오차 (한 칸씩 빼고 맞춘 뒤 예측)"),
     "scale_src": ("크기 기준", "chart = 차트(패드 또는 색칸 창), manual = 입력한 px/cm, 빈칸 = 없음"),
     "floor_thr": ("바닥 임계값", "잎으로 본 바닥과의 색 차이 (ΔE, 자동이면 Otsu)"),
-    "n_dropped": ("뺀 물체", "잎 색이지만 잎이 아니라고 뺀 덩어리(줄기 토막·무채색 물체) 수"),
+    "n_dropped": ("뺀 물체", "잎 색이지만 잎이 아니라고 뺀 덩어리(줄기 토막·마디·무채색 물체·종이 라벨·사진 밖으로 이어진 식물) 수"),
     "flags": ("경고", "차트 없음·크기 기준 없음 등"),
 }
 LEAF_COLS = ["file", "leaf", "compound", "use", "note", "area_cm2", "length_cm", "width_max_cm", "width_mean_cm", "aspect",
@@ -155,10 +162,28 @@ def find_chart(view, sample=None, clip=None):
             break
     else:
         return None
-    q = refine_window(view, det.quad) if _sides(det.quad)[0] < REFINE_BELOW_PX else None
+    small = _sides(det.quad)[0] < REFINE_BELOW_PX
+    if small:
+        det = _zoom(view, det, sample, clip)
+    q = refine_window(view, det.quad) if small else None
     if q is not None:
-        det = sample_fixed(view, q, det if det.scale_src == "pad" else None, "auto", sample, clip) or det
+        det = sample_fixed(view, q, det if det.scale_src == "pad" else None, "auto", sample, clip, accept=DE_TINTED) or det
     return det
+
+
+def _zoom(view, det, sample=None, clip=None, reach=ZOOM_REACH):
+    """축소 그림에서 찾은 작은 창은 네 점이 1–2 px(원본 4–7 px) 거칠어 창 경계 다시 잡기가 실패한다
+    → 차트 둘레만 원본 크기로 잘라 다시 찾고 원본 좌표로 옮김. 못 찾으면 그대로."""
+    h, w = view.shape[:2]
+    c, r = det.quad.mean(0), reach * _sides(det.quad)[0]
+    x0, y0 = max(0, int(c[0] - r)), max(0, int(c[1] - r))
+    x1, y1 = min(w, int(c[0] + r) + 1), min(h, int(c[1] + r) + 1)
+    cut = lambda a: None if a is None else a[y0:y1, x0:x1]
+    d = detect(cut(view), sample=cut(sample), clip=cut(clip), work_max=max(y1 - y0, x1 - x0))
+    if d is None:
+        return det
+    off = np.float64([x0, y0])
+    return replace(d, quad=d.quad + off, pad_quad=None if d.pad_quad is None else d.pad_quad + off)
 
 
 def _to_work(det, k):
@@ -547,9 +572,10 @@ def _nearest(lab, mask):
 
 
 def segment(rgb01, glare, quad=None, ppc=np.nan, thr=None, min_area_cm2=MIN_AREA_CM2, min_chroma=MIN_CHROMA,
-            hues="green", stem_cm=STEM_CM, floor_only=True):
+            hues="green", stem_cm=STEM_CM, floor_only=True, drop_edge=True):
     """→ dict(labels=잎 후보 라벨 int32 (0 = 없음, 번호는 아직 임의), pieces=줄기 떼기 전 덩어리 라벨,
-    dropped=[(윤곽, 이유)], thr=쓴 임계값, roi=본 영역 bool). ppc: 작업 크기 px/cm (없으면 nan)."""
+    dropped=[(윤곽, 이유)], thr=쓴 임계값, roi=본 영역 bool). ppc: 작업 크기 px/cm (없으면 nan).
+    drop_edge: 사진 테두리에 닿은 덩어리(줄기로 이어진 식물 전체)의 잎은 뺌 — 잘려서 온전하지 않음."""
     h, w = rgb01.shape[:2]
     card = chart_region(rgb01.shape, quad) if quad is not None else np.zeros((h, w), bool)
     lab = srgb_to_lab_d50(rgb01.reshape(-1, 3)).reshape(h, w, 3).astype(np.float32)
@@ -580,9 +606,19 @@ def segment(rgb01, glare, quad=None, ppc=np.nan, thr=None, min_area_cm2=MIN_AREA
         keep &= on_floor(labels, floor, ppc_m) >= ON_FLOOR
     keep[0] = False
     dropped = []
-    for v in np.nonzero(keep & (chroma < min_chroma))[0]:
+    out = np.zeros(n, bool)
+    if drop_edge:                                       # 사진 밖으로 이어진 덩어리(가장자리 식물·잘린 잎)의 잎은 모두 뺌
+        edge = np.zeros(int(pieces.max()) + 1, bool)
+        edge[np.r_[pieces[0], pieces[-1], pieces[:, 0], pieces[:, -1]]] = True
+        edge[0] = False
+        sel = labels > 0
+        lv, pv = labels[sel], pieces[sel]
+        cnt = np.bincount(lv, minlength=n)
+        out = np.bincount(lv, weights=edge[pv], minlength=n) > 0.5 * np.maximum(cnt, 1)   # 잎이 주로 속한 덩어리 기준
+    for v in np.nonzero(keep & ((chroma < min_chroma) | out))[0]:
         cnts, _ = cv2.findContours((labels == v).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        dropped.append((max(cnts, key=cv2.contourArea).reshape(-1, 2), f"무채색 (C* {chroma[v]:.0f})"))
+        why = "사진 밖으로 이어짐" if out[v] else f"무채색 (C* {chroma[v]:.0f})"
+        dropped.append((max(cnts, key=cv2.contourArea).reshape(-1, 2), why))
         keep[v] = False
     labels = np.where(keep, np.arange(n), 0)[labels].astype(np.int32)
     return {"labels": labels, "pieces": pieces, "dropped": dropped, "thr": t, "roi": roi, "fg": fg > 0, "lab": lab,
@@ -606,10 +642,11 @@ def reading_order(items):
 # ---------- 4·5. 한 장 · 폴더 ----------
 
 def scan(path, method="auto", manual_ppc=0.0, thr=None, min_area_cm2=MIN_AREA_CM2, min_chroma=MIN_CHROMA,
-         work_side=WORK_SIDE, hues="green", stem_cm=STEM_CM, floor_only=True, group=True):
+         work_side=WORK_SIDE, hues="green", stem_cm=STEM_CM, floor_only=True, group=True, drop_edge=True):
     """사진 한 장 → Scan. manual_ppc: 차트가 없을 때 쓸 px/cm (원본 사진 기준, 0이면 없음).
     hues: LEAF_HUES 키 (잎 색 범위). stem_cm: 이보다 가는 줄기·잎자루를 끊음 (0 = 안 끊음).
-    floor_only: 가장 넓은 바닥 판 안만 봄. group: 줄기를 따라 소엽을 겹잎으로 묶음 (branches.py)."""
+    floor_only: 가장 넓은 바닥 판 안만 봄. group: 줄기를 따라 소엽을 겹잎으로 묶음 (branches.py).
+    drop_edge: 사진 테두리에 닿은 식물·잎(잘려서 온전하지 않음)은 뺌."""
     path = Path(path)
     c = calibrate(path, method, work_side)
     ppc, src = c["ppc"], "chart"
@@ -618,7 +655,7 @@ def scan(path, method="auto", manual_ppc=0.0, thr=None, min_area_cm2=MIN_AREA_CM
     has_scale = np.isfinite(ppc) and ppc > 0
     if not has_scale:
         src = ""
-    seg = segment(c["rgb"], c["glare"], c["quad"], ppc, thr, min_area_cm2, min_chroma, hues, stem_cm, floor_only)
+    seg = segment(c["rgb"], c["glare"], c["quad"], ppc, thr, min_area_cm2, min_chroma, hues, stem_cm, floor_only, drop_edge)
     labels, dropped = seg["labels"], list(seg["dropped"])
     ppc_m = ppc if has_scale else max(labels.shape) / NOMINAL_CM
     meas = {}
@@ -626,6 +663,9 @@ def scan(path, method="auto", manual_ppc=0.0, thr=None, min_area_cm2=MIN_AREA_CM
         v = int(r["leaf"][1:])
         if r["width_mean"] > 0 and r["length"] / r["width_mean"] > ELONG_MAX:     # 끊고 남은 굵은 줄기 토막
             dropped.append((r["_cnt"], "줄기 토막"))
+            labels[labels == v] = 0
+        elif np.hypot(r["a"], r["b"]) < PAPER_C and r["texture"] < PAPER_TEX:   # 색 조명 보정 뒤 연두빛이 도는 흰 종이
+            dropped.append((r["_cnt"], "종이·라벨 (옅고 매끈함)"))
             labels[labels == v] = 0
         else:
             meas[v] = r
@@ -717,7 +757,7 @@ def _overlay(c, rows, dropped, roi=None):
 
 LEGEND = ["1, 2, 3 …  잎(소엽) 번호 = 표(leaves.csv) 한 줄",
           "뿌리에서 줄기를 따라 가까운 분지부터 번호를 매김 · 같은 분지 잎끼리 번호가 이어짐",
-          "흰 가는 선: 길이를 잰 중심선 · 회색: 뺀 것(줄기 마디·토막)·생장점 · ?: 확인 필요 (note 열)"]
+          "흰 가는 선: 길이를 잰 중심선 · 회색: 뺀 것(줄기 토막·사진 밖 식물·종이)·생장점 · ?: 확인 필요 (note 열)"]
 
 
 def _legend(im, from_root):
@@ -788,10 +828,12 @@ def main(argv=None):
     ap.add_argument("--hues", default="green", choices=list(LEAF_HUES), help="잎 색 범위 (any = 색으로 거르지 않음)")
     ap.add_argument("--stem", type=float, default=STEM_CM, help="이보다 가는 줄기·잎자루를 끊음 (cm, 0 = 안 끊음)")
     ap.add_argument("--whole-photo", action="store_true", help="가장 넓은 바닥 판 밖도 봄")
+    ap.add_argument("--keep-edge", action="store_true", help="사진 테두리에 닿은 식물·잎도 셈 (기본: 뺌)")
     a = ap.parse_args(argv)
     scans, out = run(a.folder, a.out, lambda p, m: print(f"[{p * 100:5.1f}%] {m}", flush=True), method=a.method,
                      manual_ppc=a.ppc, thr=a.thr or None, min_area_cm2=a.min_area, min_chroma=a.min_chroma,
-                     work_side=a.side, hues=a.hues, stem_cm=a.stem, floor_only=not a.whole_photo)
+                     work_side=a.side, hues=a.hues, stem_cm=a.stem, floor_only=not a.whole_photo,
+                     drop_edge=not a.keep_edge)
     for s in scans:
         print(f" {s.name}: 잎 {s.info['n_leaves']}개" + (f" · {s.info['flags']}" if s.info["flags"] else ""))
     print(f" 저장 위치: {out}")

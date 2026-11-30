@@ -77,6 +77,9 @@ def render(pick_folder):
         group = c.checkbox("분지로 묶어 세기", True, key="leaf_group",
                            help="뿌리(갈색)가 찍혔으면 뿌리에서 줄기를 따라가며 같은 잎자루 끝에서 갈라지는 잎을 한 분지로 묶고 "
                                 "(표 compound 열), 잎 번호를 뿌리에서 가까운 분지부터 매깁니다. 뿌리가 없으면 붙어 있는 덩어리마다.")
+        drop_edge = c.checkbox("사진 밖으로 이어진 식물 빼기", True, key="leaf_drop_edge",
+                               help="사진 테두리에 닿은 잎과, 줄기로 이어져 테두리에 닿은 식물(옆에 놓인 다른 포기)의 잎을 "
+                                    "모두 뺍니다 (회색). 잘려서 온전하지 않기 때문입니다.")
 
     ok = bool(folder) and Path(folder).is_dir()
     if folder and not ok:
@@ -85,7 +88,8 @@ def render(pick_folder):
         bar = st.progress(0.0, text="준비 중…")
         scans, out = ls.run(folder, progress=lambda p, m: bar.progress(min(1.0, p), text=m), method=method,
                             manual_ppc=ppc, thr=thr or None, min_area_cm2=min_area, min_chroma=min_chroma,
-                            work_side=side, hues=hues, stem_cm=stem, floor_only=floor_only, group=group)
+                            work_side=side, hues=hues, stem_cm=stem, floor_only=floor_only, group=group,
+                            drop_edge=drop_edge)
         bar.empty()
         ss.leafscan = {"folder": folder, "out": out, "scans": scans}
 
@@ -126,7 +130,7 @@ def render(pick_folder):
     a, b = st.columns([3, 2])
     a.image(s.overlay, width="stretch", alt=f"{s.name} 잎 번호 그림",
             caption="숫자 = 잎(소엽) 번호, 표 한 줄 (뿌리가 찍혔으면 뿌리에서 가까운 분지부터, 같은 분지 잎끼리 이어짐) · "
-                    "흰 가는 선 = 길이를 잰 중심선 · 회색 = 뺀 것(줄기 마디·토막)·생장점 · 번호 뒤 ? = 확인 필요 (표 note 열) · "
+                    "흰 가는 선 = 길이를 잰 중심선 · 회색 = 뺀 것(줄기 토막·사진 밖으로 이어진 식물·종이 라벨)·생장점 · 번호 뒤 ? = 확인 필요 (표 note 열) · "
                     "흰 사각형 = 차트 · 어두운 곳 = 보지 않은 곳(바닥 판 밖)")
     one = leaves[leaves["file"] == s.name]
     if len(one):

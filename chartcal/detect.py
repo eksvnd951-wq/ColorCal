@@ -19,6 +19,10 @@ INSET = 0.25                   # 칸 가장자리에서 이만큼(비율) 안쪽
 WORK_MAX = 1600                # 검출용 축소 이미지의 긴 변
 DARK_THRESHOLDS = (45, 65, 85, 110, 135, 160)   # 135·160: 햇빛을 받아 회색으로 보이는 패드 (TG-7, 검은 트레이 위)
 DE_ACCEPT = 10.0               # 아핀 맞춤 후 평균 ΔE00이 이보다 크면 차트가 아님
+DE_TINTED = 17.0               # 색 조명(보라·빨강 LED)에서는 아핀으로 다 못 맞춰 ΔE가 12–15 → 이보다 작고
+ORIENT_MARGIN = 6.0            # 같은 후보의 다른 방향 7가지보다 이만큼 이상 잘 맞으면 차트 (차트 아닌 구멍은 8방향 모두 ≈ 22–25)
+TINT_SAT = 0.2                 # 그리고 칸 색이 진해야 (칸별 max−min 중앙값; LED 아래 차트 0.35–0.70, 글씨 쓴 흰 라벨 0.04)
+N_CAND = 40                    # 넓이 순·색 퍼짐 순으로 각각 이만큼 후보를 봄
 CLIP_HI, CLIP_LO = 0.995, 0.002
 RAW_CLIP_ANY = 0.01            # RAW 칸에서 포화 픽셀이 이 비율을 넘으면 칸 전체를 포화로 본다
 FEW_MIN = 3                    # RAW에서 이전 위치로 샘플링할 때 최소한 남아야 하는 포화 안 된 칸 수
@@ -110,7 +114,11 @@ def _sides(quad):
 
 
 def _candidates(small):
+    """어두운 패드 속 밝은 구멍(색칸 창 후보) → [(네 점, 패드 네 점|None, 넓이)].
+    넓은 것 N_CAND개 + 색이 여러 가지인 것(창 안 a*b* 퍼짐) N_CAND개. 결이 있는 매트·종이는 구멍이 수백 개라
+    작게 찍힌 차트 창이 넓이 순위에서 밀려나므로, 색 퍼짐 순위로 한 번 더 뽑는다."""
     v = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)[..., 2]
+    ab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB)[..., 1:].astype(np.float32)
     area_img = v.size
     k = np.ones((3, 3), np.uint8)
     out = []
@@ -138,9 +146,13 @@ def _candidates(small):
                 ratio = max(pw, ph) / max(w, h)
                 if pfill > 0.85 and max(pw, ph) / min(pw, ph) < 1.35 and 1.4 < ratio < 3.5:
                     pad = cv2.boxPoints(prect)
-            out.append((cv2.boxPoints(rect), pad, area))
-    out.sort(key=lambda x: -x[2])
-    return out[:40]
+            x, y, bw, bh = cv2.boundingRect(c)
+            spread = float(np.sqrt(ab[y:y + bh, x:x + bw].reshape(-1, 2).var(0).sum()))
+            out.append((cv2.boxPoints(rect), pad, area, spread))
+    by_area = sorted(out, key=lambda x: -x[2])[:N_CAND]
+    by_color = sorted(out[:], key=lambda x: -x[3])[:N_CAND]
+    seen = {id(x) for x in by_area}
+    return [x[:3] for x in by_area + [x for x in by_color if id(x) not in seen]]
 
 
 def _scaled(quad, k):
@@ -247,18 +259,28 @@ def detect(img, prev=None, sample=None, clip=None, work_max=WORK_MAX):
     diag = np.hypot(h, w)
 
     cands = _candidates(small)
-    best = None
+    best = tinted = None
     for box, _, _ in cands:
+        tries = []
         for q in _orderings(box / s):
             rgb, std, cl = sample_patches(src, q, clip)
             de = quick_fit_de(rgb, cl)
             score = de
             if prev is not None:                       # 이전 위치에서 멀수록 약간 불리하게
                 score += 5 * np.linalg.norm(q.mean(0) - prev.center) / diag
-            if best is None or score < best[0]:
-                best = (score, de, q, rgb, std, cl)
+            tries.append((score, de, q, rgb, std, cl))
+        tries.sort(key=lambda t: t[0])
+        top = tries[0]
+        if best is None or top[0] < best[0]:
+            best = top
+        colorful = np.median(np.ptp(top[3], axis=1)) >= TINT_SAT
+        if (top[1] < DE_TINTED and np.isfinite(tries[1][1]) and tries[1][1] - top[1] >= ORIENT_MARGIN and colorful
+                and (tinted is None or top[0] < tinted[0])):
+            tinted = top                               # 색 조명: 맞춤은 덜 되지만 한 방향만 뚜렷이 맞음
 
-    if best is not None and best[1] < DE_ACCEPT:
+    if best is not None and best[1] >= DE_ACCEPT:
+        best = tinted
+    if best is not None:
         _, de, q, rgb, std, cl = best
         pad = measure_pad(small, q * s)
         pad = None if pad is None else pad / s
@@ -270,14 +292,15 @@ def detect(img, prev=None, sample=None, clip=None, work_max=WORK_MAX):
     return None
 
 
-def sample_fixed(img, quad, like=None, mode="fixed", sample=None, clip=None):
-    """고정 좌표(카메라·카드가 안 움직일 때)에서 샘플링. sample·clip은 detect와 같음(RAW)."""
+def sample_fixed(img, quad, like=None, mode="fixed", sample=None, clip=None, accept=DE_ACCEPT):
+    """고정 좌표(카메라·카드가 안 움직일 때)에서 샘플링. sample·clip은 detect와 같음(RAW).
+    accept: 이 ΔE 이상이면 차트가 아님 (이미 찾은 창을 다시 읽을 때는 색 조명 한계 DE_TINTED)."""
     quad = np.asarray(quad, dtype=np.float64)
     rgb, std, cl = sample_patches(to_uint8(img) if sample is None else sample, quad, clip)
     de = quick_fit_de(rgb, cl)
     # RAW: 밝은 칸이 거의 다 포화돼 차트인지 판정할 칸이 모자라도, 같은 자리의 남은 칸으로 빛의 세기·색은 잴 수 있다 (joint 모델)
     few = sample is not None and not np.isfinite(de) and (cl < 0.2).sum() >= FEW_MIN
-    if not few and (not np.isfinite(de) or de >= DE_ACCEPT):
+    if not few and (not np.isfinite(de) or de >= accept):
         return None
     if like is not None and like.scale_src:
         ppc, src, pad = like.px_per_cm, like.scale_src, like.pad_quad

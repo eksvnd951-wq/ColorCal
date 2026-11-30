@@ -207,3 +207,67 @@ def test_single_wavy_leaf_not_cut():
     m = cv2.fillPoly(np.zeros((400, 600), np.uint8), [pts], 1)
     out = split_overlaps(m.astype(np.int32), 40.0, np.full(m.shape, 0.5, np.float32))
     assert len(np.unique(out)) == 2
+
+
+# ---------- 실제 사진에서 놓치던 것 (콩 잎, 보라·빨강 LED 온실 · 결 있는 검은 매트, 2026-11) ----------
+
+SMALL_PPC = 30.0                                 # 차트 창 긴 변 ≈ 64 px (원본에서도 작음)
+
+
+def clutter_photo(gamma=(1.0, 1.0, 1.0), gain=(1.0, 1.0, 1.0), chart=True, seed=0):
+    """검은 매트 위 흰 종잇조각 80장(모두 차트 창보다 큰 '어두운 곳 속 밝은 구멍') + 작은 차트 + 잎 3장.
+    gamma·gain: 채널마다 다른 거듭제곱·이득 — 아핀 맞춤으로 다 못 지우는 색 조명(LED)처럼."""
+    rng = np.random.default_rng(seed)
+    img = np.zeros((H, W, 3), np.float32)
+    img[:] = (40, 40, 44)
+    for _ in range(80):
+        x, y = rng.integers(100, W - 250), rng.integers(100, H - 250)
+        if abs(x - 2400) < 300 and abs(y - 1500) < 300:
+            continue
+        s = int(rng.integers(90, 150))
+        cv2.rectangle(img, (int(x), int(y)), (int(x + s), int(y + s * rng.uniform(0.8, 1.2))), (205, 205, 200), -1)
+    for cx in (900, 1300, 1700):
+        cv2.ellipse(img, (cx, 1300), (int(2.5 * SMALL_PPC), int(1.4 * SMALL_PPC)), 20, 0, 360, (95, 165, 75), -1)
+    if chart:
+        pad = cv2.resize(make_demo.pad_cutout(), (int(4.0 * SMALL_PPC), int(4.5 * SMALL_PPC)), interpolation=cv2.INTER_AREA)
+        img = make_demo.paste(img, pad.astype(np.float32), 2400, 1500, 12)
+    lin = srgb_to_linear(img / 255.0) ** np.float32(gamma) * np.float32(gain)
+    out = linear_to_srgb(np.clip(lin, 0, 1)) * 255 + rng.normal(0, 1.5, img.shape)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def test_small_chart_among_paper_scraps_found():
+    """종잇조각 구멍이 많아 넓이 순 후보 40개에 작은 차트 창이 안 들던 문제 → 색 퍼짐 순 후보로 찾고, 원본 크기로 다시 잡아 px/cm."""
+    from chartcal.leafscan import find_chart
+    det = find_chart(clutter_photo())
+    assert det is not None and np.linalg.norm(det.quad.mean(0) - (2400, 1500)) < 10
+    assert abs(det.px_per_cm / SMALL_PPC - 1) < 0.05
+
+
+def test_chart_found_under_tinted_light_but_not_invented():
+    """색 조명에서 아핀 맞춤 ΔE가 10을 넘어도(≈ 12) 한 방향만 뚜렷이 맞고 칸 색이 진하면 차트. 차트가 없으면 아무것도 안 잡음."""
+    from chartcal.leafscan import find_chart
+    tint = dict(gamma=(0.5, 2.2, 0.8), gain=(1.2, 0.45, 1.3))
+    det = find_chart(clutter_photo(**tint))
+    assert det is not None and det.fit_de > 10 and np.linalg.norm(det.quad.mean(0) - (2400, 1500)) < 10
+    assert find_chart(clutter_photo(chart=False, **tint)) is None
+
+
+def test_edge_plants_and_paper_labels_dropped(tmp_path):
+    """사진 테두리에 걸린 잎, 줄기로 테두리까지 이어진 식물, 연두빛 흰 라벨(옅고 매끈함)은 뺌."""
+    img = np.zeros((H, W, 3), np.uint8)
+    img[:] = (32, 32, 34)
+    P = lambda x, y: (int(x * PPC), int(y * PPC))              # noqa: E731
+    leaf = (90, 160, 70)
+    for x in (10, 18, 26):                                                        # 온전한 잎 3장
+        cv2.ellipse(img, P(x, 18), P(2.4, 1.4), 0, 0, 360, leaf, -1)
+    cv2.ellipse(img, P(0.8, 8), P(2.4, 1.4), 0, 0, 360, leaf, -1)               # 왼쪽 테두리에 잘린 잎
+    cv2.line(img, P(20, 0), P(20, 5), (150, 190, 90), int(0.3 * PPC))           # 위 테두리 밖으로 이어진 줄기
+    cv2.ellipse(img, P(20, 7), P(2.4, 1.4), 90, 0, 360, leaf, -1)                # 그 끝 잎
+    cv2.rectangle(img, P(28, 4), P(34, 6), (205, 222, 188), -1)                  # 연두빛 흰 라벨 (C* ≈ 18)
+    noise = np.random.default_rng(2).normal(0, 1.5, img.shape)
+    Image.fromarray(np.clip(img + noise, 0, 255).astype(np.uint8)).save(tmp_path / "edge.jpg", quality=95)
+    s = scan(tmp_path / "edge.jpg", manual_ppc=PPC)
+    assert len(s.rows) == 3 and all(abs(r["cy"] / PPC - 18) < 1 for r in s.rows)
+    keep = scan(tmp_path / "edge.jpg", manual_ppc=PPC, drop_edge=False)
+    assert len(keep.rows) == 5                                                    # 테두리 잎 2장은 다시 셈, 라벨은 그대로 빠짐
