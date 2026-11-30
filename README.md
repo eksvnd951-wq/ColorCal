@@ -555,6 +555,7 @@ python tools/build_portable.py --no-pin → 패키지를 이 PC 설치본 버전
 - **인터넷에서 받은 zip**: 윈도우가 푼 파일에 '인터넷에서 받음' 표시를 붙이면 .NET이 창 DLL을 못 읽습니다(0x80131515). `ColorCal.bat`이 처음 한 번 이 폴더의 DLL·EXE 표시를 지웁니다(속성 → 차단 해제와 같음, PowerShell `Unblock-File`).
 - **넣지 않는 것**: `logs/`, `tests/`, `tools/`, `__pycache__`, `_calibrated`·`_leaves` 결과, 실제 사진(`samples/card_photo.jpg`, `samples/*.png`, `leaf_demo`). 데모는 가상 사진만: `samples/demo_timelapse`(`tools/make_demo.py`), `samples/leafscan_demo`(`tools/make_leafscan_demo.py`). 빌드 끝에 빌드 PC 사용자 폴더 경로가 남은 파일이 있는지 검사합니다(.pyc는 상대 경로로 컴파일).
 - **HEIC**: 배포본은 `pi-heif`(읽기 전용)를 씁니다. `pillow-heif` 윈도우 휠에는 GPL인 x265 인코더 DLL이 들어 있어서입니다. `pi-heif`의 libheif·libde265는 LGPL v3로, 별도 DLL이라 바꿔 넣을 수 있습니다. 개발 PC에 `pillow-heif`만 있어도 `chartcal/dark.py`가 그것으로 읽습니다.
+- **공개 저장소**: https://github.com/eksvnd951-wq/ColorCal — 코드는 `main`, 배포 zip은 Releases(태그 `v<버전>`)에 첨부. 새 판: `__version__` 올림 → 빌드 → 커밋·태그 push → Release에 zip 첨부.
 - **라이선스 고지**: ColorCal 코드 자체는 MIT(`LICENSE`). `THIRD_PARTY_NOTICES.txt`는 빌드 때 패키지 메타데이터로 만들고(패키지 51개, GPL 표기 없음), 네이티브 라이브러리(FFmpeg·LibRaw·libheif 등 LGPL)는 직접 적은 설명을 붙입니다.
 
 검증(2026-11-30): zip에 '인터넷에서 받음' 표시를 붙여 탐색기와 같은 방식(Shell.Application)으로 새 폴더에 풀고, 시스템 파이썬을 PATH에서 뺀 cmd로 실행 — 번들 파이썬만 쓰임(sys.path에 번들 경로 4개뿐), 전용 창이 열려 앱이 그려짐(사이드바 버전 표시), 서버는 127.0.0.1에만, 잎 스캔 탭에서 데모 사진의 잎 8장·차트 보정·총면적 61.3 cm²(정답 62.1), 명령줄 `python -m chartcal.leafscan`도 같은 결과, HEIC(pi-heif)·tkinter 동작, 브라우저용 명령은 이메일 질문 없이 127.0.0.1:8501.
