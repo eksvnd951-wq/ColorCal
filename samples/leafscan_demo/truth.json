@@ -1,0 +1,53 @@
+{
+ "px_per_cm": 80.0,
+ "leaves": [
+  {
+   "leaf": 1,
+   "cx_cm": 5,
+   "cy_cm": 6,
+   "area_cm2": 10.68
+  },
+  {
+   "leaf": 2,
+   "cx_cm": 12.5,
+   "cy_cm": 6.4,
+   "area_cm2": 6.97
+  },
+  {
+   "leaf": 3,
+   "cx_cm": 20,
+   "cy_cm": 5.7,
+   "area_cm2": 6.83
+  },
+  {
+   "leaf": 4,
+   "cx_cm": 27,
+   "cy_cm": 6.2,
+   "area_cm2": 5.71
+  },
+  {
+   "leaf": 5,
+   "cx_cm": 5,
+   "cy_cm": 15.5,
+   "area_cm2": 13.27
+  },
+  {
+   "leaf": 6,
+   "cx_cm": 12.5,
+   "cy_cm": 16.3,
+   "area_cm2": 3.82
+  },
+  {
+   "leaf": 7,
+   "cx_cm": 20,
+   "cy_cm": 15.8,
+   "area_cm2": 12.13
+  },
+  {
+   "leaf": 8,
+   "cx_cm": 27,
+   "cy_cm": 16,
+   "area_cm2": 2.67
+  }
+ ]
+}

@@ -1,0 +1,32 @@
+{
+ "ppc": 40.0,
+ "treat": "2026-11-05 09:00:00",
+ "roll_max": 0.35,
+ "roll_days": 6.0,
+ "leaves": {
+  "L1": {
+   "group": "염 처리",
+   "onset_day": 5.0
+  },
+  "L2": {
+   "group": "염 처리",
+   "onset_day": 6.0
+  },
+  "L3": {
+   "group": "염 처리",
+   "onset_day": 8.0
+  },
+  "L4": {
+   "group": "대조",
+   "onset_day": null
+  },
+  "L5": {
+   "group": "대조",
+   "onset_day": null
+  },
+  "L6": {
+   "group": "대조",
+   "onset_day": null
+  }
+ }
+}

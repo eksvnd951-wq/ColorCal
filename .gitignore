@@ -1,0 +1,11 @@
+# 빌드·실행 결과 (배포 zip은 GitHub Release에 올림)
+build/
+dist/
+logs/
+__pycache__/
+.pytest_cache/
+*.pyc
+# 보정·잎 스캔 결과 폴더
+_calibrated/
+_leaves/
+.streamlit/secrets.toml
