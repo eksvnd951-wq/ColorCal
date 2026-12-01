@@ -271,3 +271,40 @@ def test_edge_plants_and_paper_labels_dropped(tmp_path):
     assert len(s.rows) == 3 and all(abs(r["cy"] / PPC - 18) < 1 for r in s.rows)
     keep = scan(tmp_path / "edge.jpg", manual_ppc=PPC, drop_edge=False)
     assert len(keep.rows) == 5                                                    # 테두리 잎 2장은 다시 셈, 라벨은 그대로 빠짐
+
+def test_picked_leaves_total_area_and_excel(chart_scan, tmp_path):
+    """잎이 아닌 번호를 빼면 총 면적에서 빠지고, 엑셀 '요약'은 '잎별'의 '잎으로 셈'을 세는 수식 (엑셀에서 바꿔도 다시 계산)."""
+    import io
+
+    from openpyxl import load_workbook
+
+    from chartcal.leafscan import mark_not_leaf, picked, save_xlsx, to_xlsx
+    s = chart_scan
+    leaves, summ = picked([s], {s.name: {2, 5}})
+    assert leaves["pick"].tolist() == [1, 0, 1, 1, 0, 1]
+    want = sum(r["area_cm2"] for r in s.rows if r["leaf"] not in (2, 5))
+    r = summ.iloc[0]
+    assert r["n_picked"] == 4 and r["not_leaf"] == "2, 5" and r["n_leaves"] == 6
+    assert abs(r["picked_area_cm2"] - want) < 1e-9 and abs(r["picked_mean_cm2"] - want / 4) < 1e-9
+    assert picked([s])[1].iloc[0]["picked_area_cm2"] == pytest.approx(s.info["total_area_cm2"])   # 안 고르면 전부
+
+    data = to_xlsx([s], {s.name: {2, 5}})
+    wb = load_workbook(io.BytesIO(data))
+    assert wb.sheetnames == ["요약", "잎별", "열 설명"]
+    wl, ws = wb["잎별"], wb["요약"]
+    head = [c.value for c in wl[1]]
+    rows = [dict(zip(head, [c.value for c in row])) for row in wl.iter_rows(min_row=2)]
+    assert [x["잎으로 셈"] for x in rows] == [1, 0, 1, 1, 0, 1]
+    assert sum(x["면적 cm²"] for x in rows if x["잎으로 셈"]) == pytest.approx(want)
+    sh = [c.value for c in ws[1]]
+    top = dict(zip(sh, [c.value for c in ws[2]]))
+    assert top["파일"] == s.name and top["뺀 번호"] == "2, 5"
+    assert top["고른 잎 총 면적 cm²"].startswith("=IF(") and "SUMIFS('잎별'!" in top["고른 잎 총 면적 cm²"]
+    assert top["고른 잎 수"].startswith("=COUNTIFS('잎별'!")
+    assert save_xlsx(data, tmp_path).read_bytes() == data
+
+    im0 = np.asarray(Image.open(io.BytesIO(s.overlay)).convert("L"), float)
+    im1 = np.asarray(Image.open(io.BytesIO(mark_not_leaf(s, {2}))).convert("L"), float)
+    x, y = (np.asarray(s.rows[1]["_cnt"], float).reshape(-1, 2).mean(0) * s.draw_scale).astype(int)   # 잎 2 윤곽 중심
+    assert np.abs(im1 - im0)[y - 5:y + 5, x - 5:x + 5].mean() > 10                                # 회색으로 덮임
+    assert mark_not_leaf(s, ()) is s.overlay

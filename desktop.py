@@ -65,6 +65,7 @@ def main():
     proc = start_server(port, app, log_path)
     atexit.register(proc.kill)
     name = "🎨 ColorCal" if app == APP_DIR / "app.py" else a.title
+    webview.settings["ALLOW_DOWNLOADS"] = True      # 앱의 받기 버튼(CSV·엑셀) → 저장 위치를 묻는 창
     win = webview.create_window(a.title, html=SPLASH.format(name=name), width=1440, height=920, min_size=(900, 600))
 
     def load():

@@ -12,14 +12,14 @@ from chartcal.correct import MODELS
 
 LEAF_SHOW = ["leaf", "compound", "use", "note", "area_cm2", "length_cm", "width_max_cm", "width_mean_cm", "aspect", "solidity",
              "crinkle", "ruffle", "bend", "L", "a", "b", "C", "h", "dgci", "glare_frac", "base_cm"]
-PHOTO_SHOW = ["file", "n_leaves", "n_compound", "root", "total_area_cm2", "mean_area_cm2", "calibrated", "model", "dE00_LOOCV",
-              "px_per_cm", "scale_src", "n_dropped", "flags"]
+PHOTO_SHOW = ["file", "n_picked", "picked_area_cm2", "not_leaf", "n_leaves", "n_compound", "root", "total_area_cm2",
+              "mean_area_cm2", "calibrated", "model", "dE00_LOOCV", "px_per_cm", "scale_src", "n_dropped", "flags"]
 FMT = {"area_cm2": "%.2f", "length_cm": "%.2f", "width_max_cm": "%.2f", "width_mean_cm": "%.2f", "aspect": "%.3f",
        "solidity": "%.3f", "crinkle": "%.3f", "ruffle": "%.3f", "bend": "%.3f", "L": "%.1f", "a": "%.1f",
        "b": "%.1f", "C": "%.1f", "h": "%.1f", "dgci": "%.3f", "glare_frac": "%.2f", "total_area_cm2": "%.1f",
        "mean_area_cm2": "%.2f", "dE00_LOOCV": "%.2f", "px_per_cm": "%.1f", "n_leaves": "%d", "n_dropped": "%d",
        "use": "%d", "calibrated": "%d", "base_cm": "%.1f", "n_compound": "%d", "root": "%d", "leaf": "%d",
-       "compound": "%d"}
+       "compound": "%d", "n_picked": "%d", "picked_area_cm2": "%.1f"}
 
 
 def _config(cols):
@@ -91,7 +91,8 @@ def render(pick_folder):
                             work_side=side, hues=hues, stem_cm=stem, floor_only=floor_only, group=group,
                             drop_edge=drop_edge)
         bar.empty()
-        ss.leafscan = {"folder": folder, "out": out, "scans": scans}
+        ss.leafscan = {"folder": folder, "out": out, "scans": scans, "run": ss.get("leafscan", {}).get("run", 0) + 1}
+        ss.leaf_not = {}                                # 사진 → 잎이 아니라고 뺀 번호 (잎 표의 '잎' 칸)
 
     res = ss.get("leafscan")
     if not res:
@@ -103,16 +104,19 @@ def render(pick_folder):
     if not scans:
         st.warning("폴더에 사진이 없습니다.")
         return
-    leaves, photos = ls.tables(scans)
+    not_leaf = ss.setdefault("leaf_not", {})
+    leaves, picked = ls.picked(scans, not_leaf)          # leaves에 pick 열 (1 = 잎으로 셈)
+    photos = ls.tables(scans)[1].merge(picked[["file", "n_picked", "picked_area_cm2", "not_leaf"]], on="file", how="left")
 
     k = st.columns(5)
     k[0].metric("사진", len(scans))
-    k[1].metric("잎", len(leaves), help="잎(소엽) 한 장씩 센 수 (생장점·어린 잎 포함)")
+    k[1].metric("잎", f"{int(photos['n_picked'].sum())} / {len(leaves)}",
+                help="잎으로 고른 수 / 찾은 수. 잎이 아닌 번호는 아래 잎 표의 '잎' 칸을 끄세요")
     nc = photos["n_compound"].sum() if "n_compound" in photos and photos["n_compound"].notna().any() else None
     k[2].metric("분지", "-" if nc is None else int(nc), help="같은 잎자루 끝에 달린 잎 묶음 수 (콩은 분지 하나에 잎 3장)")
     k[3].metric("차트로 색 보정", f"{int(photos['calibrated'].sum())} / {len(photos)}")
-    med = leaves["area_cm2"].median()
-    k[4].metric("잎 면적 중앙값", f"{med:.2f} cm²" if pd.notna(med) else "-")
+    med = leaves.loc[leaves["pick"] == 1, "area_cm2"].median()
+    k[4].metric("잎 면적 중앙값", f"{med:.2f} cm²" if pd.notna(med) else "-", help="잎으로 고른 잎만")
     st.success(f"`{res['out']}`", title="저장 완료")
     flagged = photos[photos["flags"].fillna("") != ""]
     if len(flagged):
@@ -128,20 +132,23 @@ def render(pick_folder):
     sel = st.selectbox("사진", names, key="leaf_sel")
     s = scans[names.index(sel)]
     a, b = st.columns([3, 2])
-    a.image(s.overlay, width="stretch", alt=f"{s.name} 잎 번호 그림",
+    a.image(ls.mark_not_leaf(s, not_leaf.get(s.name, ())), width="stretch", alt=f"{s.name} 잎 번호 그림",
             caption="숫자 = 잎(소엽) 번호, 표 한 줄 (뿌리가 찍혔으면 뿌리에서 가까운 분지부터, 같은 분지 잎끼리 이어짐) · "
-                    "흰 가는 선 = 길이를 잰 중심선 · 회색 = 뺀 것(줄기 토막·사진 밖으로 이어진 식물·종이 라벨)·생장점 · 번호 뒤 ? = 확인 필요 (표 note 열) · "
+                    "흰 가는 선 = 길이를 잰 중심선 · 회색 = 뺀 것(줄기 토막·사진 밖으로 이어진 식물·종이 라벨)·생장점 · "
+                    "회색 칠 = 잎 표에서 '잎'을 끈 번호 · 번호 뒤 ? = 확인 필요 (표 note 열) · "
                     "흰 사각형 = 차트 · 어두운 곳 = 보지 않은 곳(바닥 판 밖)")
-    one = leaves[leaves["file"] == s.name]
+    one = leaves[leaves["file"] == s.name].reset_index(drop=True)
     if len(one):
-        show = [c for c in LEAF_SHOW if c in one]
-        b.dataframe(one[show], hide_index=True, column_config=_config(show),
-                    alt=f"{s.name} 잎별 지표")
+        pick_table(b, s.name, one, not_leaf, photos.set_index("file").loc[s.name], res.get("run", 0))
     else:
         b.warning("이 사진에서 잎을 찾지 못했습니다. 설정에서 '잎 색'을 넓히거나(색 무관), 임계값·최소 면적을 낮춰 보세요.")
 
     out = Path(res["out"])
-    row = st.container(horizontal=True)
+    row = st.container(horizontal=True, vertical_alignment="center")
+    row.download_button("엑셀로 내보내기 (고른 잎 총 면적)", lambda: xlsx(scans, dict(not_leaf), out), ls.XLSX_NAME,
+                        XLSX_MIME, key="dl_xlsx", type="primary", icon=":material/table_view:", on_click="ignore",
+                        help=f"사진마다 고른 잎 수·총 면적('요약' 시트)과 잎별 표('잎별' 시트). 누르면 `{out / ls.XLSX_NAME}`에도 "
+                             "저장됩니다. 엑셀에서 '잎으로 셈'을 1/0으로 바꿔도 요약이 다시 계산됩니다.")
     for name, label in (("leaves.csv", "잎별 표"), ("leaves_summary.csv", "사진별 표")):
         f = latest_csv(out, name)
         if f is not None:
@@ -150,6 +157,46 @@ def render(pick_folder):
     with st.expander("열 설명"):
         st.dataframe(pd.DataFrame([(c, *ls.COLUMN_HELP[c]) for c in dict.fromkeys(ls.LEAF_COLS + PHOTO_SHOW) if c in ls.COLUMN_HELP],
                                   columns=["열", "이름", "뜻"]), hide_index=True, width="stretch", alt="열 설명")
+
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def xlsx(scans, not_leaf, out):
+    """내보내기 버튼을 눌렀을 때만 만듦: 엑셀 bytes를 돌려주고 결과 폴더(_leaves)에도 저장."""
+    data = ls.to_xlsx(scans, not_leaf)
+    ls.save_xlsx(data, out)
+    return data
+
+
+def _toggle(name, nums, key):
+    """잎 표의 '잎' 칸을 바꾸면 바로 반영 (위쪽 요약 표·지표가 한 번 늦게 바뀌지 않게 스크립트보다 먼저)."""
+    ss = st.session_state
+    cur = set(ss.leaf_not.get(name, ()))
+    for i, ch in ss[key]["edited_rows"].items():
+        if "pick" in ch:
+            (cur.discard if ch["pick"] else cur.add)(nums[int(i)])
+    ss.leaf_not[name] = cur
+
+
+def pick_table(box, name, one, not_leaf, info, run=0):
+    """사진 한 장의 잎 표 + 맨 앞 '잎' 체크 칸: 잎이 아닌 번호(줄기·라벨·흙덩이 등)를 끄면 총 면적에서 빠진다."""
+    nums = one["leaf"].astype(int).tolist()
+    off = set(not_leaf.get(name, ()))
+    show = [c for c in LEAF_SHOW if c in one]
+    df = one[show].copy()
+    df.insert(0, "pick", [n not in off for n in nums])
+    cfg = _config(show)
+    cfg["pick"] = st.column_config.CheckboxColumn("잎", help="잎이면 켜 둠. 잎이 아닌 것(줄기·라벨·흙·부스러기)을 끄면 "
+                                                            "총 면적에서 빠지고 번호 그림에서 회색으로 칠해집니다.",
+                                                  width="small")
+    area = info["picked_area_cm2"]
+    m = box.columns(2)
+    m[0].metric("고른 잎", f"{int(info['n_picked'])} / {len(nums)}장")
+    m[1].metric("고른 잎 총 면적", f"{area:.1f} cm²" if pd.notna(area) else "-", help="'잎' 칸이 켜진 잎 면적 합")
+    key = f"leaf_pick_{run}_{name}"                     # 다시 스캔하면 새 표 (지난 스캔에서 끈 칸이 남지 않게)
+    box.data_editor(df, hide_index=True, column_config=cfg, disabled=show, key=key, num_rows="fixed",
+                    on_change=_toggle, args=(name, nums, key))
 
 
 def latest_csv(out, name):

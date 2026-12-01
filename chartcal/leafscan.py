@@ -122,8 +122,8 @@ COLUMN_HELP = {
     "calibrated": ("색 보정", "1 = 차트로 색 보정, 0 = 카메라 색 그대로 (차트 사진과 색 비교 금지)"),
     "px_per_cm": ("px/cm", "원본 사진 기준 크기 기준"),
     "cx": ("중심 x", "잎 중심 위치 (원본 사진 px)"), "cy": ("중심 y", "잎 중심 위치 (원본 사진 px)"),
-    "n_leaves": ("잎 수", "찾은 잎(소엽) 수 (생장점·어린 잎 포함)"), "n_compound": ("분지 수", "같은 잎자루 끝 잎 묶음 수 (생장점·어린 잎 제외)"),
-    "root": ("뿌리", "1 = 뿌리를 찾아 줄기를 따라 분지를 묶음, 0 = 뿌리 없음 (붙어 있던 덩어리마다 묶음)"), "total_area_cm2": ("총 면적 cm²", "잎 면적 합"),
+    "n_leaves": ("찾은 잎 수", "찾은 잎(소엽) 수 (생장점·어린 잎 포함)"), "n_compound": ("분지 수", "같은 잎자루 끝 잎 묶음 수 (생장점·어린 잎 제외)"),
+    "root": ("뿌리", "1 = 뿌리를 찾아 줄기를 따라 분지를 묶음, 0 = 뿌리 없음 (붙어 있던 덩어리마다 묶음)"), "total_area_cm2": ("찾은 잎 총 면적 cm²", "찾은 잎 면적 합 (잎이 아닌 것이 섞였으면 앱에서 골라 '고른 잎 총 면적'을 쓰세요)"),
     "mean_area_cm2": ("평균 면적 cm²", "잎 면적 평균"),
     "model": ("보정 모델", "차트 색 보정에 쓴 모델 (사진마다 LOOCV로 자동 선택)"),
     "dE00_LOOCV": ("ΔE00 (LOOCV)", "보정 후 차트 칸 평균 색 오차 (한 칸씩 빼고 맞춘 뒤 예측)"),
@@ -131,6 +131,11 @@ COLUMN_HELP = {
     "floor_thr": ("바닥 임계값", "잎으로 본 바닥과의 색 차이 (ΔE, 자동이면 Otsu)"),
     "n_dropped": ("뺀 물체", "잎 색이지만 잎이 아니라고 뺀 덩어리(줄기 토막·마디·무채색 물체·종이 라벨·사진 밖으로 이어진 식물) 수"),
     "flags": ("경고", "차트 없음·크기 기준 없음 등"),
+    "pick": ("잎으로 셈", "1 = 잎으로 골라 총 면적에 넣음, 0 = 잎이 아니라서 뺌 (앱 잎 표에서 고름. 엑셀에서 바꿔도 요약 시트가 다시 계산됨)"),
+    "n_picked": ("고른 잎 수", "잎으로 고른(잎으로 셈 = 1) 잎 수"),
+    "picked_area_cm2": ("고른 잎 총 면적 cm²", "잎으로 고른 잎 면적 합 = 그 사진 식물의 잎 면적 추정값"),
+    "picked_mean_cm2": ("고른 잎 평균 면적 cm²", "잎으로 고른 잎 면적 평균"),
+    "not_leaf": ("뺀 번호", "잎이 아니라고 뺀 잎 번호 (번호 그림의 회색 칠)"),
 }
 LEAF_COLS = ["file", "leaf", "compound", "use", "note", "area_cm2", "length_cm", "width_max_cm", "width_mean_cm", "aspect",
              "solidity", "convexity", "waviness", "crinkle", "ruffle", "bend", "L", "a", "b", "C", "h", "R", "G", "B",
@@ -143,6 +148,7 @@ class Scan:
     rows: list = field(default_factory=list)       # 잎별 지표 (LEAF_COLS)
     info: dict = field(default_factory=dict)       # 사진 요약 (leaves_summary.csv 한 줄)
     overlay: bytes = b""                           # 번호 그림 JPEG
+    draw_scale: float = 0.0                        # 작업 크기 좌표(잎 윤곽 _cnt) → 번호 그림 좌표
 
     @property
     def name(self):
@@ -729,7 +735,7 @@ def scan(path, method="auto", manual_ppc=0.0, thr=None, min_area_cm2=MIN_AREA_CM
             "calibrated": int(bool(c["kind"])), "model": c["kind"], "dE00_LOOCV": c["de"],
             "px_per_cm": ppc / c["k"] if has_scale else np.nan, "scale_src": src, "floor_thr": seg["thr"],
             "n_dropped": len(dropped), "flags": " · ".join(flags)}
-    return Scan(path, rows, info, _overlay(c, rows, dropped, seg["roi"]))
+    return Scan(path, rows, info, _overlay(c, rows, dropped, seg["roi"]), min(1.0, OVERLAY_SIDE / max(c["rgb"].shape[:2])))
 
 
 def _overlay(c, rows, dropped, roi=None):
@@ -786,6 +792,129 @@ def tables(scans):
     """→ (잎 표, 사진 표) DataFrame."""
     leaves = pd.DataFrame([{k: r.get(k) for k in LEAF_COLS} for s in scans for r in s.rows], columns=LEAF_COLS)
     return leaves, pd.DataFrame([s.info for s in scans])
+
+
+# ---------- 잎 고르기 → 총 면적 · 엑셀 ----------
+XLSX_NAME = "leaf_area.xlsx"
+XLSX_LEAF = ["file", "leaf", "pick", "compound", "use", "note", "area_cm2", "length_cm", "width_max_cm", "width_mean_cm",
+             "aspect", "solidity", "crinkle", "ruffle", "bend", "L", "a", "b", "C", "h", "dgci", "glare_frac", "base_cm",
+             "calibrated", "px_per_cm"]
+XLSX_SUM = ["file", "n_picked", "picked_area_cm2", "picked_mean_cm2", "not_leaf", "n_leaves", "total_area_cm2",
+            "px_per_cm", "calibrated", "flags"]
+XLSX_FMT = {"area_cm2": "0.00", "length_cm": "0.00", "width_max_cm": "0.00", "width_mean_cm": "0.00", "aspect": "0.000",
+            "solidity": "0.000", "crinkle": "0.000", "ruffle": "0.000", "bend": "0.000", "L": "0.0", "a": "0.0",
+            "b": "0.0", "C": "0.0", "h": "0.0", "dgci": "0.000", "glare_frac": "0.00", "base_cm": "0.0",
+            "px_per_cm": "0.0", "picked_area_cm2": "0.00", "picked_mean_cm2": "0.00", "total_area_cm2": "0.00"}
+
+
+def picked(scans, not_leaf=None):
+    """잎 표에 pick 열(1 = 잎으로 셈)을 붙이고, 사진마다 고른 잎의 수·총 면적·평균 면적.
+    not_leaf: {파일 이름: 잎이 아닌 잎 번호들} (없으면 모두 잎). → (잎 표, 사진 표 XLSX_SUM)"""
+    leaves, photos = tables(scans)
+    nl = {f: set(v) for f, v in (not_leaf or {}).items()}
+    leaves.insert(2, "pick", [int(n not in nl.get(f, ())) for f, n in zip(leaves["file"], leaves["leaf"])])
+    g = leaves[leaves["pick"] == 1].groupby("file")["area_cm2"]
+    summ = photos.reindex(columns=["file", "n_leaves", "total_area_cm2", "px_per_cm", "calibrated", "flags"])
+    summ["n_picked"] = summ["file"].map(g.size()).fillna(0).astype(int)
+    scaled = summ["px_per_cm"].notna()
+    summ["picked_area_cm2"] = summ["file"].map(g.sum()).fillna(0.0).where(scaled)          # 크기 기준 없으면 빈칸
+    summ["picked_mean_cm2"] = (summ["picked_area_cm2"] / summ["n_picked"].where(summ["n_picked"] > 0)).where(scaled)
+    summ["not_leaf"] = summ["file"].map(lambda f: ", ".join(map(str, sorted(nl.get(f, ())))))
+    return leaves, summ[XLSX_SUM]
+
+
+def to_xlsx(scans, not_leaf=None):
+    """엑셀 파일(bytes): '요약'(사진마다 고른 잎 수·총 면적 — 수식이라 '잎별' 시트의 '잎으로 셈'을 1/0으로 바꾸면 다시
+    계산됨) · '잎별'(잎마다 한 줄) · '열 설명'."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter as col
+
+    leaves, summ = picked(scans, not_leaf)
+    wb = Workbook()
+    ws, wl, wh = wb.active, wb.create_sheet("잎별"), wb.create_sheet("열 설명")
+    ws.title = "요약"
+    head = Font(bold=True)
+    fill = PatternFill("solid", fgColor="E8F0E0")
+
+    def header(sheet, cols, widths=None):
+        sheet.append([COLUMN_HELP.get(c, (c,))[0] for c in cols])
+        for j, c in enumerate(cols, 1):
+            cell = sheet.cell(1, j)
+            cell.font, cell.fill = head, fill
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+            sheet.column_dimensions[col(j)].width = (widths or {}).get(c, 11)
+        sheet.freeze_panes = "B2"
+
+    def value(v):
+        return None if v is None or (isinstance(v, float) and np.isnan(v)) else (v.item() if hasattr(v, "item") else v)
+
+    header(wl, XLSX_LEAF, {"file": 18, "note": 28, "leaf": 8, "pick": 9})
+    for row in leaves[XLSX_LEAF].itertuples(index=False):
+        wl.append([value(v) for v in row])
+    n = len(leaves) + 1
+    for j, c in enumerate(XLSX_LEAF, 1):
+        if c in XLSX_FMT:
+            for (cell,) in wl.iter_rows(min_row=2, max_row=n, min_col=j, max_col=j):
+                cell.number_format = XLSX_FMT[c]
+    wl.auto_filter.ref = f"A1:{col(len(XLSX_LEAF))}{n}"
+
+    rng = {c: f"'잎별'!${col(XLSX_LEAF.index(c) + 1)}$2:${col(XLSX_LEAF.index(c) + 1)}${max(n, 2)}"
+           for c in ("file", "pick", "area_cm2")}
+    header(ws, XLSX_SUM, {"file": 18, "not_leaf": 16, "flags": 30})
+    pos = {c: col(XLSX_SUM.index(c) + 1) for c in XLSX_SUM}
+    for i, r in enumerate(summ.itertuples(index=False), 2):
+        r = r._asdict()
+        f, k, a, p = (f"{pos[c]}{i}" for c in ("file", "n_picked", "picked_area_cm2", "px_per_cm"))
+        r["n_picked"] = f'=COUNTIFS({rng["file"]},{f},{rng["pick"]},1)'
+        r["picked_area_cm2"] = f'=IF({p}="","",SUMIFS({rng["area_cm2"]},{rng["file"]},{f},{rng["pick"]},1))'
+        r["picked_mean_cm2"] = f'=IF(OR({p}="",{k}=0),"",{a}/{k})'
+        ws.append([value(r[c]) for c in XLSX_SUM])
+        for c in XLSX_SUM:
+            if c in XLSX_FMT:
+                ws[f"{pos[c]}{i}"].number_format = XLSX_FMT[c]
+    ws.row_dimensions[1].height = 32
+
+    wh.append(["'잎별' 시트의 '잎으로 셈'을 1(잎) 또는 0(잎 아님)으로 바꾸면 '요약' 시트의 고른 잎 수·총 면적이 다시 계산됩니다."])
+    wh.append([])
+    wh.append(["열", "뜻"])
+    wh["A3"].font = wh["B3"].font = head
+    for c in dict.fromkeys(XLSX_SUM + XLSX_LEAF):
+        wh.append(list(COLUMN_HELP.get(c, (c, ""))))
+    wh.column_dimensions["A"].width, wh.column_dimensions["B"].width = 22, 90
+    wb.calculation.fullCalcOnLoad = True                # 수식 값은 엑셀이 열 때 계산
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def save_xlsx(data, out_dir):
+    """엑셀 bytes → out_dir/leaf_area.xlsx (엑셀에서 열려 있으면 '이름_시각' 새 파일). → 저장한 경로"""
+    path = Path(out_dir) / XLSX_NAME
+    try:
+        path.write_bytes(data)
+    except PermissionError:
+        path = path.with_name(f"{path.stem}_{pd.Timestamp.now():%Y%m%d_%H%M%S}{path.suffix}")
+        path.write_bytes(data)
+    return path
+
+
+def mark_not_leaf(scan, nums):
+    """번호 그림(JPEG bytes)에서 잎이 아니라고 뺀 번호를 회색으로 덮는다."""
+    nums = set(nums)
+    if not nums or not scan.draw_scale:
+        return scan.overlay
+    im = Image.open(io.BytesIO(scan.overlay)).convert("RGB")
+    d = ImageDraw.Draw(im, "RGBA")
+    lw = max(1, im.width // 600)
+    for r in scan.rows:
+        if r["leaf"] in nums:
+            pts = [tuple(p) for p in np.asarray(r["_cnt"], float).reshape(-1, 2) * scan.draw_scale]
+            if len(pts) >= 3:
+                d.polygon(pts, fill=(110, 110, 110, 200), outline=(200, 200, 200, 255), width=lw)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=88)
+    return buf.getvalue()
 
 
 def save(scans, out_dir):
